@@ -30,6 +30,10 @@ export default async function setup(project: TestProject) {
     [],
     true
   )
-  project.provide("mysqlUrl", container.getConnectionUri())
+  const serverKey = await container.exec(["cat", "/var/lib/mysql/public_key.pem"])
+  if (serverKey.exitCode !== 0) throw new Error("Could not read the test MySQL server's public key")
+  const url = new URL(container.getConnectionUri())
+  url.searchParams.set("serverPublicKey", serverKey.output)
+  project.provide("mysqlUrl", url.toString())
   return () => container.stop().then(() => undefined)
 }
