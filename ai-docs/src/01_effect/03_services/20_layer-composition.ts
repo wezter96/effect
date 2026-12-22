@@ -42,7 +42,7 @@ export class UserRepository extends Context.Service<UserRepository, {
         const results = yield* sql<{
           readonly id: string
           readonly name: string
-        }>`SELECT * FROM users WHERE id = '${id}'`
+        }>`SELECT * FROM users WHERE id = ${id}`
         return Array.head(results)
       }, Effect.mapError((reason) => new UserRespositoryError({ reason })))
 

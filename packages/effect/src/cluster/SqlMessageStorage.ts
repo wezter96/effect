@@ -454,10 +454,6 @@ export const makeEncodedStorage: (options?: {
   })
   const sqlNow = sql.literal(sqlNowString)
 
-  const wrapString = sql.onDialectOrElse({
-    mssql: () => (s: string) => `N'${s}'`,
-    orElse: () => (s: string) => `'${s}'`
-  })
   const forUpdate = sql.onDialectOrElse({
     mssql: () => sql.literal(""),
     sqlite: () => sql.literal(""),
@@ -629,7 +625,7 @@ export const makeEncodedStorage: (options?: {
           FROM (
             SELECT m.*
             FROM ${messagesTableSql} m
-            WHERE m.shard_id IN (${sql.literal(shardIds.map(wrapString).join(","))})
+            WHERE ${sql.in("m.shard_id", shardIds)}
             ${filters.addressFilter}
             AND NOT EXISTS (
               SELECT 1 FROM ${repliesTableSql}
@@ -654,7 +650,7 @@ export const makeEncodedStorage: (options?: {
         SELECT ${messageJoinColumns}
         FROM ${messagesTableSql} m ${updateLock}
         LEFT JOIN ${repliesTableSql} r ON r.id = m.last_reply_id
-        WHERE m.shard_id IN (${sql.literal(shardIds.map(wrapString).join(","))})
+        WHERE ${sql.in("m.shard_id", shardIds)}
         ${filters.addressFilter}
         AND NOT EXISTS (
           SELECT 1 FROM ${repliesTableSql}
@@ -1036,7 +1032,7 @@ export const makeEncodedStorage: (options?: {
     ),
 
     resetShards: (shardIds) =>
-      resetUnprocessed(sql`shard_id IN (${sql.literal(shardIds.map(wrapString).join(","))})`).pipe(
+      resetUnprocessed(sql.in("shard_id", shardIds)).pipe(
         Effect.asVoid,
         PersistenceError.refail,
         withTracerDisabled

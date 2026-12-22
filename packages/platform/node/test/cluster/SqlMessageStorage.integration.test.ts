@@ -1117,6 +1117,21 @@ describe("SqlMessageStorage", () => {
           expect(messages).toHaveLength(1)
         }))
 
+      it.effect("claims and resets messages for shard groups containing apostrophes", () =>
+        Effect.gen(function*() {
+          yield* truncate
+
+          const storage = yield* MessageStorage.MessageStorage
+          const shardId = ShardId.make("O'Reilly", 1)
+          const request = yield* makeRequest({ shardId })
+          yield* storage.saveRequest(request)
+
+          expect(yield* storage.unprocessedMessages([shardId])).toHaveLength(1)
+          expect(yield* storage.unprocessedMessages([shardId])).toHaveLength(0)
+          yield* storage.resetShards([shardId])
+          expect(yield* storage.unprocessedMessages([shardId])).toHaveLength(1)
+        }))
+
       it.effect("unprocessedMessages honors the limit and claims only returned rows", () =>
         Effect.gen(function*() {
           yield* truncate
