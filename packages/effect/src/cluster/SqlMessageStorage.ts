@@ -616,6 +616,17 @@ export const makeEncodedStorage: (options?: {
   })
   type UnprocessedFilters = ReturnType<typeof unprocessedFilters>
 
+  const shardIdFilter = sql.onDialectOrElse({
+    mssql: () => (column: string, shardIds: ReadonlyArray<string>) =>
+      // SQL Server limits a statement to 2,100 parameters.
+      shardIds.length === 0
+        ? sql.in(column, shardIds)
+        : sql`${sql(column)} IN (${sql.literal(shardIds.map((id) => `N'${id.replaceAll("'", "''")}'`).join(","))})`,
+    pg: () => (column: string, shardIds: ReadonlyArray<string>) =>
+      sql`${sql(column)} IN (SELECT json_array_elements_text(${JSON.stringify(shardIds)}::json))`,
+    orElse: () => (column: string, shardIds: ReadonlyArray<string>) => sql.in(column, shardIds)
+  })
+
   const getUnprocessedMessagesForDialect = sql.onDialectOrElse({
     pg: () => (shardIds: ReadonlyArray<string>, now: number, filters: UnprocessedFilters) =>
       sql<MessageJoinRow>`
@@ -625,7 +636,7 @@ export const makeEncodedStorage: (options?: {
           FROM (
             SELECT m.*
             FROM ${messagesTableSql} m
-            WHERE ${sql.in("m.shard_id", shardIds)}
+            WHERE ${shardIdFilter("m.shard_id", shardIds)}
             ${filters.addressFilter}
             AND NOT EXISTS (
               SELECT 1 FROM ${repliesTableSql}
@@ -650,7 +661,7 @@ export const makeEncodedStorage: (options?: {
         SELECT ${messageJoinColumns}
         FROM ${messagesTableSql} m ${updateLock}
         LEFT JOIN ${repliesTableSql} r ON r.id = m.last_reply_id
-        WHERE ${sql.in("m.shard_id", shardIds)}
+        WHERE ${shardIdFilter("m.shard_id", shardIds)}
         ${filters.addressFilter}
         AND NOT EXISTS (
           SELECT 1 FROM ${repliesTableSql}
@@ -706,6 +717,11 @@ export const makeEncodedStorage: (options?: {
       SET last_read = NULL
       WHERE processed = ${sqlFalse} AND ${filter}
     `
+  })
+
+  const resetShardsStatement = sql.onDialectOrElse({
+    mysql: () => (shardIds: ReadonlyArray<string>) => resetUnprocessed(shardIdFilter("shard_id", shardIds)).unprepared,
+    orElse: () => (shardIds: ReadonlyArray<string>) => resetUnprocessed(shardIdFilter("shard_id", shardIds))
   })
 
   const encoded: MessageStorage.Encoded = {
@@ -1032,7 +1048,7 @@ export const makeEncodedStorage: (options?: {
     ),
 
     resetShards: (shardIds) =>
-      resetUnprocessed(sql.in("shard_id", shardIds)).pipe(
+      resetShardsStatement(shardIds).pipe(
         Effect.asVoid,
         PersistenceError.refail,
         withTracerDisabled
