@@ -4,10 +4,10 @@ import { assert, describe, it } from "@effect/vitest"
 import { Deferred, Effect, Exit, Fiber, Option } from "effect"
 import * as Data from "effect/Data"
 import * as Latch from "effect/Latch"
-import * as Queue from "effect/Queue"
 import * as Stream from "effect/Stream"
 import { TestClock } from "effect/testing"
 import { createReadStream } from "fs"
+import { Minipass } from "minipass"
 import { join } from "path"
 import { Writable } from "stream"
 import * as Tar from "tar"
@@ -484,20 +484,27 @@ describe("Sink", () => {
         evaluate: () => createReadStream(TEST_TARBALL),
         onError: () => "error"
       })
-      const items = yield* entries(stream).pipe(
-        Stream.flatMap((entry) =>
-          NodeStream.fromReadable({
-            evaluate: () => (entry as any),
-            onError: (error) => new TarError({ error })
-          }).pipe(
-            Stream.map((content) => ({
-              path: entry.path,
-              content: Buffer.from(content).toString("utf-8")
-            }))
-          )
-        ),
-        Stream.runCollect
+      const archive = new Minipass<Buffer>()
+      const writing = yield* stream.pipe(
+        Stream.run(NodeSink.fromWritable({
+          evaluate: () => archive,
+          onError: (error) => new TarError({ error })
+        })),
+        Effect.forkScoped
       )
+      const items = yield* Effect.tryPromise({
+        try: async () => {
+          const items: Array<{ path: string; content: string }> = []
+          for await (const entry of Tar.entries(archive)) {
+            if (entry.type === "File") {
+              items.push({ path: entry.path, content: await entry.text() })
+            }
+          }
+          return items
+        },
+        catch: (error) => new TarError({ error })
+      })
+      yield* Fiber.join(writing)
       assert.deepEqual(items, [
         { path: "./tar/world.txt", content: "world\n" },
         { path: "./tar/hello.txt", content: "hello\n" }
@@ -508,31 +515,3 @@ describe("Sink", () => {
 class TarError extends Data.TaggedError("TarError")<{
   readonly error: unknown
 }> {}
-
-const entries = <R, E>(
-  input: Stream.Stream<Uint8Array, E, R>
-): Stream.Stream<Tar.ReadEntry, TarError | E, R> =>
-  Effect.gen(function*() {
-    const parser = new Tar.Parser()
-
-    yield* input.pipe(
-      Stream.run(
-        NodeSink.fromWritable({
-          evaluate: () => parser,
-          onError: (error) => new TarError({ error })
-        })
-      ),
-      Effect.forkScoped
-    )
-
-    return Stream.callback<Tar.ReadEntry, TarError>((queue) =>
-      Effect.sync(() => {
-        parser.on("entry", (entry) => {
-          Queue.offerUnsafe(queue, entry)
-        })
-        parser.on("close", () => {
-          Queue.endUnsafe(queue)
-        })
-      })
-    )
-  }).pipe(Stream.unwrap)

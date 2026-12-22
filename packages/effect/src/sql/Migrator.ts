@@ -137,7 +137,7 @@ export const make = <RD = never>({
 
     const createMigrationsTable = transformWrites(sql.onDialectOrElse({
       mssql: () =>
-        sql`IF OBJECT_ID(N'${sql.literal(table)}', N'U') IS NULL
+        sql`IF OBJECT_ID(${sql`${sql(table)}`.compile()[0]}, N'U') IS NULL
   CREATE TABLE ${sql(table)} (
     migration_id INT NOT NULL PRIMARY KEY,
     name VARCHAR(255) NOT NULL,

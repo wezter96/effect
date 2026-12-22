@@ -1,4 +1,4 @@
-import { MssqlClient, Procedure } from "@effect/sql-mssql"
+import { MssqlClient, MssqlMigrator, Procedure } from "@effect/sql-mssql"
 import { assert, describe, expect, it } from "@effect/vitest"
 import { Deferred, Effect, Fiber, Schema, Stream } from "effect"
 import * as Reactivity from "effect/reactivity/Reactivity"
@@ -249,6 +249,37 @@ describe("mssql", () => {
     )
     expect(params).toEqual(["Tim"])
   })
+
+  it.effect("binds the quoted migration table name for SQL Server's OBJECT_ID", () =>
+    Effect.gen(function*() {
+      const queries: Array<readonly [string, ReadonlyArray<unknown>]> = []
+      const execute = (query: string, params: ReadonlyArray<unknown>) =>
+        Effect.sync(() => {
+          queries.push([query, params])
+          return []
+        })
+      const connection: SqlConnection.Connection = {
+        execute,
+        executeRaw: execute,
+        executeValues: execute,
+        executeUnprepared: execute,
+        executeValuesUnprepared: execute,
+        executeStream: () => Stream.empty
+      }
+      const sql = yield* SqlClient.make({
+        driver: "test",
+        acquirer: Effect.succeed(connection),
+        compiler: MssqlClient.makeCompiler(),
+        spanAttributes: []
+      })
+
+      yield* MssqlMigrator.run({ loader: MssqlMigrator.fromRecord({}), table: "dbo.O'Reilly" }).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql)
+      )
+
+      assert.match(queries[0][0], /^IF OBJECT_ID\(@1, N'U'\) IS NULL\s+CREATE TABLE \[dbo\]\.\[O'Reilly\] /)
+      assert.deepStrictEqual(queries[0][1], ["[dbo].[O'Reilly]"])
+    }).pipe(Effect.provide(Reactivity.layer)))
 
   for (
     const [name, returning] of [
