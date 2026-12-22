@@ -1,5 +1,6 @@
 import { MySqlContainer } from "@testcontainers/mysql"
 import type { TestProject } from "vitest/node"
+import { mysqlContainerUrl, readMysqlServerKey } from "./test/containerConnection.ts"
 
 declare module "vitest" {
   export interface ProvidedContext {
@@ -30,6 +31,6 @@ export default async function setup(project: TestProject) {
     [],
     true
   )
-  project.provide("mysqlUrl", container.getConnectionUri())
+  project.provide("mysqlUrl", mysqlContainerUrl(container, await readMysqlServerKey(container)))
   return () => container.stop().then(() => undefined)
 }
