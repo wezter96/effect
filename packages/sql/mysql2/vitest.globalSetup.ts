@@ -1,5 +1,6 @@
 import { MySqlContainer } from "@testcontainers/mysql"
 import type { TestProject } from "vitest/node"
+import { mysqlContainerUrl, readMysqlServerKey } from "./test/containerConnection.ts"
 
 declare module "vitest" {
   export interface ProvidedContext {
@@ -30,10 +31,6 @@ export default async function setup(project: TestProject) {
     [],
     true
   )
-  const serverKey = await container.exec(["cat", "/var/lib/mysql/public_key.pem"])
-  if (serverKey.exitCode !== 0) throw new Error("Could not read the test MySQL server's public key")
-  const url = new URL(container.getConnectionUri())
-  url.searchParams.set("serverPublicKey", serverKey.output)
-  project.provide("mysqlUrl", url.toString())
+  project.provide("mysqlUrl", mysqlContainerUrl(container, await readMysqlServerKey(container)))
   return () => container.stop().then(() => undefined)
 }

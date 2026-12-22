@@ -3,6 +3,7 @@ import type { StartedMySqlContainer } from "@testcontainers/mysql"
 import { MySqlContainer } from "@testcontainers/mysql"
 import { Clock, Context, Data, Effect, Layer, Redacted, String } from "effect"
 import { SqlClient } from "effect/sql"
+import { mysqlContainerUrl, readMysqlServerKey } from "../../../../sql/mysql2/test/containerConnection.ts"
 
 export class ContainerError extends Data.TaggedError("ContainerError")<{
   cause: unknown
@@ -10,22 +11,28 @@ export class ContainerError extends Data.TaggedError("ContainerError")<{
 
 let databases = 0
 
-const runAdmin = (container: StartedMySqlContainer, statements: ReadonlyArray<string>) =>
+interface RunningMysql {
+  readonly container: StartedMySqlContainer
+  readonly serverPublicKey?: string
+}
+
+const runAdmin = ({ container, serverPublicKey }: RunningMysql, statements: ReadonlyArray<string>) =>
   SqlClient.SqlClient.use((sql) => Effect.forEach(statements, (statement) => sql.unsafe(statement), { discard: true }))
     .pipe(
-      Effect.provide(MysqlClient.layer({ url: Redacted.make(container.getConnectionUri(true)) })),
+      Effect.provide(MysqlClient.layer({ url: Redacted.make(mysqlContainerUrl(container, serverPublicKey, true)) })),
       Effect.timeout("10 seconds"),
       Effect.orDie,
       Effect.provideService(Clock.Clock, Clock.Clock.defaultValue())
     )
 
-const clientLayer = (container: StartedMySqlContainer, database: string) =>
+const clientLayer = ({ container, serverPublicKey }: RunningMysql, database: string) =>
   MysqlClient.layer({
     host: container.getHost(),
     port: container.getPort(),
     database,
     username: container.getUsername(),
-    password: Redacted.make(container.getUserPassword())
+    password: Redacted.make(container.getUserPassword()),
+    poolConfig: serverPublicKey === undefined ? undefined : { serverPublicKey }
   })
 
 const makeMysqlContainer = () =>
@@ -48,7 +55,7 @@ const makeMysqlContainer = () =>
 
 export class MysqlContainer extends Context.Service<
   MysqlContainer,
-  StartedMySqlContainer
+  RunningMysql
 >()("test/MysqlContainer") {
   static readonly layer = Layer.effect(this)(
     Effect.acquireRelease(
@@ -57,14 +64,19 @@ export class MysqlContainer extends Context.Service<
         catch: (cause) => new ContainerError({ cause })
       }),
       (container) => Effect.promise(() => container.stop())
-    )
+    ).pipe(Effect.flatMap((container) =>
+      Effect.tryPromise({
+        try: async () => ({ container, serverPublicKey: await readMysqlServerKey(container) }),
+        catch: (cause) => new ContainerError({ cause })
+      })
+    ))
   )
 
   static client = Layer.unwrap(
     Effect.gen(function*() {
-      const container = yield* MysqlContainer
+      const { container, serverPublicKey } = yield* MysqlContainer
       return MysqlClient.layer({
-        url: Redacted.make(container.getConnectionUri())
+        url: Redacted.make(mysqlContainerUrl(container, serverPublicKey))
       })
     })
   )
@@ -72,25 +84,24 @@ export class MysqlContainer extends Context.Service<
   static clientForDatabase = (database: string) =>
     Layer.unwrap(
       Effect.gen(function*() {
-        const container = yield* MysqlContainer
-        return clientLayer(container, database)
+        return clientLayer(yield* MysqlContainer, database)
       })
     )
 
   /** Client for a fresh database on the shared container, dropped on close. */
   static layerClientDatabase = Layer.unwrap(
     Effect.gen(function*() {
-      const container = yield* MysqlContainer
+      const mysql = yield* MysqlContainer
       const database = `test_${++databases}`
-      const user = `'${container.getUsername()}'@'%'`
+      const user = `'${mysql.container.getUsername()}'@'%'`
       yield* Effect.acquireRelease(
-        runAdmin(container, [
+        runAdmin(mysql, [
           `CREATE DATABASE ${database}`,
           `GRANT ALL ON \`${database}\`.* TO ${user}`
         ]),
-        () => runAdmin(container, [`DROP DATABASE IF EXISTS ${database}`])
+        () => runAdmin(mysql, [`DROP DATABASE IF EXISTS ${database}`])
       )
-      return clientLayer(container, database)
+      return clientLayer(mysql, database)
     })
   )
 
@@ -98,9 +109,9 @@ export class MysqlContainer extends Context.Service<
 
   static layerClientWithTransforms = Layer.unwrap(
     Effect.gen(function*() {
-      const container = yield* MysqlContainer
+      const { container, serverPublicKey } = yield* MysqlContainer
       return MysqlClient.layer({
-        url: Redacted.make(container.getConnectionUri()),
+        url: Redacted.make(mysqlContainerUrl(container, serverPublicKey)),
         transformQueryNames: String.camelToSnake,
         transformResultNames: String.snakeToCamel
       })
@@ -121,7 +132,7 @@ export class MysqlContainer extends Context.Service<
         catch: (cause) => new ContainerError({ cause })
       }),
       (container) => Effect.promise(() => container.stop())
-    )
+    ).pipe(Effect.map((container) => ({ container })))
   )
 
   static layerClientVitess = this.client.pipe(Layer.provide(this.layerVitest))
